@@ -1,0 +1,6 @@
+trimesh>=4.0
+pyrender>=0.1.45
+pyassimp>=4.1.4
+PyOpenGL>=3.1.7
+numpy
+Pillow
