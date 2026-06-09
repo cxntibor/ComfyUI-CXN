@@ -31,30 +31,38 @@ def euler_pose(
     return pose
 
 
-def add_default_lights(scene: pyrender.Scene) -> None:
+def add_default_lights(scene: pyrender.Scene, intensity_scale: float = 1.0) -> None:
     """3-point lighting so the object is visible from any camera angle.
+
+    ``intensity_scale`` uniformly dims/brightens the scene: it scales the
+    scene's ambient term and every directional light's intensity. ``1.0`` is the
+    default look; ``0.0`` is fully black.
 
     Intensities are deliberately high (pyrender uses physical lumens and
     typical PBR materials read very dark with intensity=1).
     """
+    # Scale the ambient term that trimesh_to_pyrender set on the scene, so the
+    # control reaches a true black at 0.0 instead of leaving a constant fill.
+    scene.ambient_light = np.asarray(scene.ambient_light, dtype=float) * intensity_scale
+
     # Key: warm, front-upper-right
     scene.add(
-        pyrender.DirectionalLight(color=np.array([1.0, 0.95, 0.9]), intensity=12.0),
+        pyrender.DirectionalLight(color=np.array([1.0, 0.95, 0.9]), intensity=12.0 * intensity_scale),
         pose=euler_pose(0, 0, 0, -30, 30, 0),
     )
     # Fill: cool, front-lower-left
     scene.add(
-        pyrender.DirectionalLight(color=np.array([0.75, 0.82, 1.0]), intensity=6.0),
+        pyrender.DirectionalLight(color=np.array([0.75, 0.82, 1.0]), intensity=6.0 * intensity_scale),
         pose=euler_pose(0, 0, 0, 15, -45, 0),
     )
     # Rim: back-upper, neutral
     scene.add(
-        pyrender.DirectionalLight(color=np.array([1.0, 1.0, 1.0]), intensity=8.0),
+        pyrender.DirectionalLight(color=np.array([1.0, 1.0, 1.0]), intensity=8.0 * intensity_scale),
         pose=euler_pose(0, 0, 0, -30, 180, 0),
     )
     # Bottom fill: keeps undersides from going pure black
     scene.add(
-        pyrender.DirectionalLight(color=np.array([1.0, 1.0, 1.0]), intensity=3.0),
+        pyrender.DirectionalLight(color=np.array([1.0, 1.0, 1.0]), intensity=3.0 * intensity_scale),
         pose=euler_pose(0, 0, 0, 60, 0, 0),
     )
 
