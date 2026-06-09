@@ -51,9 +51,9 @@ Refactor to avoid duplicating the ~40 lines of axis logic:
    - `apply_axis_remap(scene, remap)`
    - `model_input_dir()` (the `input/3d` dir, created if missing)
    - `list_model_files(extensions, sentinel)` — generalizes `_list_fbx_files`
-   - `image_to_pil(image_tensor)` (used by `LoadFBX`; kept shared)
 2. `cxn/load_fbx.py` imports these from `loader_common`; its behavior is
-   unchanged (the FBX-specific texture-by-material logic stays in `load_fbx.py`).
+   unchanged. FBX-specific logic — texture-by-material application and
+   `_image_to_pil` — stays in `load_fbx.py` (GLB does not use it).
 3. New `cxn/load_glb.py` defines `LoadGLB`.
 4. Register `CXN_LoadGLB` → display name "Load GLB Model" in top `__init__.py`.
 
