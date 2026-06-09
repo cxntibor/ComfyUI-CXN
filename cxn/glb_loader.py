@@ -28,8 +28,9 @@ def extract_embedded_textures(scene: trimesh.Scene) -> List[Image.Image]:
     """Best-effort collection of embedded PIL images from a loaded scene.
 
     Handles glTF PBR materials (``baseColorTexture``) and trimesh SimpleMaterial
-    (``image``). De-duplicated by object identity. Returns an empty list when
-    nothing is found; never raises.
+    (``image``). De-duplicated by object identity. Tolerates geometries with no
+    visual/material and returns an empty list when nothing is found. Intended for
+    scenes produced by ``load_glb_as_scene`` (a valid trimesh.Scene).
     """
     images: List[Image.Image] = []
     seen = set()
