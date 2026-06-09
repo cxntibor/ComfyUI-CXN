@@ -33,6 +33,7 @@ class RenderFBX:
                 "model_pitch": ("FLOAT", {"default": 0.0, "min": -360.0, "max": 360.0, "step": 1.0}),
                 "model_yaw": ("FLOAT", {"default": 0.0, "min": -360.0, "max": 360.0, "step": 1.0}),
                 "model_roll": ("FLOAT", {"default": 0.0, "min": -360.0, "max": 360.0, "step": 1.0}),
+                "light_intensity": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.1}),
             },
         }
 
@@ -59,10 +60,11 @@ class RenderFBX:
         model_pitch: float = 0.0,
         model_yaw: float = 0.0,
         model_roll: float = 0.0,
+        light_intensity: float = 1.0,
     ):
         model_pose = euler_pose(model_x, model_y, model_z, model_pitch, model_yaw, model_roll)
         pscene = trimesh_to_pyrender(model_3d.scene, model_pose=model_pose)
-        add_default_lights(pscene)
+        add_default_lights(pscene, light_intensity)
 
         camera = pyrender.PerspectiveCamera(
             yfov=np.deg2rad(fov),
