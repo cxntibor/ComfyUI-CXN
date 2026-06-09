@@ -1,4 +1,16 @@
-try:
+"""ComfyUI-CXN custom nodes entry point.
+
+ComfyUI imports this as a package, so the relative imports below resolve. When
+the directory is imported outside ComfyUI (e.g. pytest collecting the repo, where
+no parent package is established) the imports are skipped and empty mappings are
+exposed. Import errors raised *while* loading as a real package still propagate,
+so genuine node bugs surface in ComfyUI instead of being silently swallowed.
+"""
+
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
+
+if __package__:
     from .cxn.load_fbx import LoadFBX
     from .cxn.render_fbx import RenderFBX
     from .cxn.match_foot_pose import MatchFootPose
@@ -17,9 +29,5 @@ try:
         "CXN_MatchFootPose": "Match Foot Pose (SAM3D Body)",
         "CXN_ImageDifference": "CXN Image Difference",
     }
-except ImportError:
-    # Loaded outside ComfyUI (e.g. during pytest); relative imports won't work.
-    NODE_CLASS_MAPPINGS = {}
-    NODE_DISPLAY_NAME_MAPPINGS = {}
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
