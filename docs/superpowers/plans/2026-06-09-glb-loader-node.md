@@ -22,8 +22,8 @@
 - Create: `cxn/glb_loader.py` — `load_glb_as_scene`, `extract_embedded_textures`.
 - Create: `cxn/load_glb.py` — `LoadGLB` node.
 - Modify: `cxn/load_fbx.py` — import shared helpers from `loader_common` (behavior unchanged).
-- Modify: `__init__.py` (top-level) — register `CXN_LoadGLB`.
-- Create: `conftest.py` (repo root, empty) — anchors repo root on `sys.path` for pytest.
+- Modify: `__init__.py` (top-level) — register `CXN_LoadGLB`; node imports are guarded on `__package__` so pytest (which imports the repo root as a Package) skips them while ComfyUI loads them normally.
+- Modify: `pyproject.toml` — add `[tool.pytest.ini_options]` (`testpaths`, `pythonpath`, importlib mode) so `import cxn.*` resolves under pytest. No `conftest.py` / `tests/__init__.py` (they'd make pytest import the hyphen-named repo-root package and fail).
 - Create: `tests/test_loader_common.py`, `tests/test_glb_loader.py`.
 
 ---
@@ -32,16 +32,18 @@
 
 **Files:**
 - Create: `cxn/loader_common.py`
-- Create: `conftest.py` (repo root, empty)
+- Modify: `pyproject.toml` (add pytest config)
 - Test: `tests/test_loader_common.py`
 
-- [ ] **Step 1: Create the pytest sys.path anchor**
+- [ ] **Step 1: Configure pytest in `pyproject.toml`**
 
-Create `conftest.py` at the repo root with a single comment line (an empty/near-empty root `conftest.py` makes pytest add the repo root to `sys.path`, so `import cxn.*` resolves):
+Append this section to `pyproject.toml`. Do NOT add a root `conftest.py` or `tests/__init__.py`: the repo root has `__init__.py` (required by ComfyUI) with a hyphen-named, invalid package name, so any artifact that makes pytest treat the root as a package breaks collection. `pythonpath = ["."]` puts the repo root on `sys.path` so `import cxn.*` resolves; importlib mode avoids package-name derivation from the test paths.
 
-```python
-# Presence of this file at the repo root puts the root on sys.path for pytest,
-# so tests can `import cxn.loader_common` etc.
+```toml
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
 ```
 
 - [ ] **Step 2: Write the failing tests**
@@ -193,7 +195,7 @@ Expected: PASS (5 passed).
 - [ ] **Step 6: Commit**
 
 ```bash
-git add conftest.py cxn/loader_common.py tests/test_loader_common.py
+git add pyproject.toml cxn/loader_common.py tests/test_loader_common.py
 git commit -m "feat: add shared loader_common helpers (axis remap, file listing)"
 ```
 
@@ -573,30 +575,43 @@ class LoadGLB:
 
 - [ ] **Step 2: Register the node in the top-level `__init__.py`**
 
-Overwrite `__init__.py` (repo root) with:
+Add `LoadGLB` to the existing guarded `__init__.py`. The `if __package__:` guard is already present (added during Task 1's harness fix) so pytest can import the repo root without running the relative imports; keep it. Insert the `LoadGLB` import and its two mapping entries:
 
 ```python
-from .cxn.load_fbx import LoadFBX
-from .cxn.load_glb import LoadGLB
-from .cxn.render_fbx import RenderFBX
-from .cxn.match_foot_pose import MatchFootPose
-from .cxn.image_difference import ImageDifference
+"""ComfyUI-CXN custom nodes entry point.
 
-NODE_CLASS_MAPPINGS = {
-    "CXN_LoadFBX": LoadFBX,
-    "CXN_LoadGLB": LoadGLB,
-    "CXN_RenderFBX": RenderFBX,
-    "CXN_MatchFootPose": MatchFootPose,
-    "CXN_ImageDifference": ImageDifference,
-}
+ComfyUI imports this as a package, so the relative imports below resolve. When
+the directory is imported outside ComfyUI (e.g. pytest collecting the repo, where
+no parent package is established) the imports are skipped and empty mappings are
+exposed. Import errors raised *while* loading as a real package still propagate,
+so genuine node bugs surface in ComfyUI instead of being silently swallowed.
+"""
 
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "CXN_LoadFBX": "Load FBX Model",
-    "CXN_LoadGLB": "Load GLB Model",
-    "CXN_RenderFBX": "Render FBX",
-    "CXN_MatchFootPose": "Match Foot Pose (SAM3D Body)",
-    "CXN_ImageDifference": "CXN Image Difference",
-}
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
+
+if __package__:
+    from .cxn.load_fbx import LoadFBX
+    from .cxn.load_glb import LoadGLB
+    from .cxn.render_fbx import RenderFBX
+    from .cxn.match_foot_pose import MatchFootPose
+    from .cxn.image_difference import ImageDifference
+
+    NODE_CLASS_MAPPINGS = {
+        "CXN_LoadFBX": LoadFBX,
+        "CXN_LoadGLB": LoadGLB,
+        "CXN_RenderFBX": RenderFBX,
+        "CXN_MatchFootPose": MatchFootPose,
+        "CXN_ImageDifference": ImageDifference,
+    }
+
+    NODE_DISPLAY_NAME_MAPPINGS = {
+        "CXN_LoadFBX": "Load FBX Model",
+        "CXN_LoadGLB": "Load GLB Model",
+        "CXN_RenderFBX": "Render FBX",
+        "CXN_MatchFootPose": "Match Foot Pose (SAM3D Body)",
+        "CXN_ImageDifference": "CXN Image Difference",
+    }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
 ```
