@@ -22,3 +22,8 @@ Repository = "https://github.com/fuloptibi/ComfyUI-CXN"
 PublisherId = "cxn"
 DisplayName = "ComfyUI-CXN"
 Icon = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
