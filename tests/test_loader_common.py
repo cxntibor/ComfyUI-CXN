@@ -17,7 +17,9 @@ def test_build_axis_remap_is_proper_rotation():
 
 def test_build_axis_remap_rejects_parallel_axes():
     with pytest.raises(RuntimeError):
-        build_axis_remap("+X", "-X")
+        build_axis_remap("+X", "-X")  # anti-parallel
+    with pytest.raises(RuntimeError):
+        build_axis_remap("+X", "+X")  # same axis
 
 
 def test_apply_axis_remap_transforms_vertices():

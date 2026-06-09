@@ -83,6 +83,6 @@ def list_model_files(extensions: Iterable[str], sentinel: str) -> List[str]:
     files = [
         str(p.relative_to(base)).replace("\\", "/")
         for p in Path(model_input_dir()).rglob("*")
-        if p.suffix.lower() in exts
+        if p.is_file() and p.suffix.lower() in exts
     ]
     return sorted(files) if files else [sentinel]
