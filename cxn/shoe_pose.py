@@ -95,3 +95,116 @@ def calibrate(image_rgb, use_gravity: bool = True, fov_override: float = 0.0) ->
     if use_gravity:
         up_world = gravity_to_render_up(_gravity_vec_from_result(result))
     return fov, up_world
+
+
+def _model_extent_m(scene) -> float:
+    """Largest bounding-box edge of the trimesh scene, in model units (meters)."""
+    try:
+        extents = scene.bounding_box.extents
+        return float(np.max(extents))
+    except Exception:
+        return 0.3  # sane shoe-scale fallback
+
+
+def _initial_pose(mask_bool, up_world, fov_deg, image_wh, model_extent_m, depth_cz=None) -> dict:
+    """Coarse 6DoF init for the optimizer.
+
+    Orientation seed: model 'up' aligned to up_world, toe (forward) seeded from
+    the mask principal axis lifted into the camera plane. Translation: cam_z from
+    depth if given else from silhouette-extent match; (cam_x, cam_y) place the
+    model's projection near the mask centroid.
+    """
+    w, h = image_wh
+    focal_px = 0.5 * h / np.tan(np.deg2rad(fov_deg) * 0.5)
+
+    extent_px = mask_extent(mask_bool)
+    cz = float(depth_cz) if depth_cz is not None else cz_from_extent(extent_px, model_extent_m, focal_px)
+    cz = max(cz, 0.2)
+
+    cx_px, cy_px = mask_centroid(mask_bool)
+    # Camera offset is opposite the object's image location (object stays at origin).
+    cam_x = -(cx_px - w * 0.5) / focal_px * cz
+    cam_y = (cy_px - h * 0.5) / focal_px * cz  # image y-down -> world y-up
+
+    # Orientation seed from gravity + mask major axis.
+    ang = mask_principal_axis_angle(mask_bool)
+    forward = np.array([np.cos(ang), -np.sin(ang), 0.0])  # in-plane, image y-down
+    R = basis_to_matrix(np.cross(up_world, forward), up_world, forward)
+    pitch, yaw, roll = euler_from_matrix(R)
+
+    return dict(
+        pitch=pitch, yaw=yaw, roll=roll,
+        cam_x=float(cam_x), cam_y=float(cam_y), cam_z=float(cz),
+    )
+
+
+class ShoePose:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model_3d": (MODEL_3D,),
+                "image": ("IMAGE",),
+                "mask": ("MASK",),
+                "left_or_right": (
+                    "BOOLEAN",
+                    {"default": False, "label_on": "left", "label_off": "right"},
+                ),
+            },
+            "optional": {
+                "depth": ("IMAGE",),
+                "fov_override": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 170.0, "step": 1.0}),
+                "use_gravity": ("BOOLEAN", {"default": True}),
+                "iterations": ("INT", {"default": 200, "min": 10, "max": 2000, "step": 10}),
+                "render_size": ("INT", {"default": 128, "min": 32, "max": 512, "step": 8}),
+            },
+        }
+
+    RETURN_TYPES = (MODEL_3D, "FLOAT", "FLOAT", "FLOAT", "FLOAT", "FLOAT", "FLOAT", "FLOAT")
+    RETURN_NAMES = ("model_3d", "cam_x", "cam_y", "cam_z", "pitch", "yaw", "roll", "fov")
+    FUNCTION = "estimate"
+    CATEGORY = "CXN/3D"
+
+    def estimate(self, model_3d, image, mask, left_or_right,
+                 depth=None, fov_override=0.0, use_gravity=True,
+                 iterations=200, render_size=128):
+        from .match_foot_pose import _mirror_shoe
+
+        image_rgb = image_to_rgb_uint8(image)
+        mask_bool = mask_to_bool(mask)
+        if not mask_bool.any():
+            raise RuntimeError("ShoePose: mask has no foreground pixels.")
+        h, w = mask_bool.shape
+
+        fov_deg, up_world = calibrate(image_rgb, use_gravity=use_gravity, fov_override=fov_override)
+
+        scene = _mirror_shoe(model_3d.scene) if left_or_right else model_3d.scene
+
+        depth_cz = None
+        if depth is not None:
+            depth_np = _to_numpy(depth)
+            if depth_np.ndim == 4:
+                depth_np = depth_np[0]
+            if depth_np.ndim == 3:
+                depth_np = depth_np[..., 0]
+            vals = depth_np[mask_bool] if depth_np.shape == mask_bool.shape else depth_np
+            vals = vals[vals > 0]
+            if vals.size:
+                depth_cz = float(np.median(vals))
+
+        init = _initial_pose(
+            mask_bool, up_world, fov_deg, (w, h), _model_extent_m(scene), depth_cz=depth_cz
+        )
+        pose = solve_pose(scene, mask_bool, init, iterations=iterations, render_size=render_size)
+
+        out_model = Model3D(
+            scene=scene,
+            source_path=model_3d.source_path,
+            textures=list(model_3d.textures),
+        )
+        return (
+            out_model,
+            pose["cam_x"], pose["cam_y"], pose["cam_z"],
+            pose["pitch"], pose["yaw"], pose["roll"],
+            float(fov_deg),
+        )

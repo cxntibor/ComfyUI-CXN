@@ -15,6 +15,7 @@ if __package__:
     from .cxn.load_glb import LoadGLB
     from .cxn.render_fbx import RenderFBX
     from .cxn.match_foot_pose import MatchFootPose
+    from .cxn.shoe_pose import ShoePose
     from .cxn.image_difference import ImageDifference
 
     NODE_CLASS_MAPPINGS = {
@@ -22,6 +23,7 @@ if __package__:
         "CXN_LoadGLB": LoadGLB,
         "CXN_RenderFBX": RenderFBX,
         "CXN_MatchFootPose": MatchFootPose,
+        "CXN_ShoePose": ShoePose,
         "CXN_ImageDifference": ImageDifference,
     }
 
@@ -30,6 +32,7 @@ if __package__:
         "CXN_LoadGLB": "Load GLB Model",
         "CXN_RenderFBX": "Render FBX",
         "CXN_MatchFootPose": "Match Foot Pose (SAM3D Body)",
+        "CXN_ShoePose": "Shoe Pose",
         "CXN_ImageDifference": "CXN Image Difference",
     }
 
