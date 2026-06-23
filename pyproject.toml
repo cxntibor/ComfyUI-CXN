@@ -14,7 +14,7 @@ dependencies = [
     "opencv-python",
     "scikit-image",
     "scipy",
-    "geocalib",
+    "geocalib @ git+https://github.com/cvg/GeoCalib.git@v1.0",
 ]
 
 [project.urls]

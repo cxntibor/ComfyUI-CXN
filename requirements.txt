@@ -1,10 +1,13 @@
 trimesh>=4.0
-pyrender>=0.1.45
-pyassimp>=4.1.4
-PyOpenGL>=3.1.7
+pyrender
+pyassimp
+PyOpenGL
 numpy
 Pillow
 opencv-python
 scikit-image
 scipy
-geocalib
+# GeoCalib is not on PyPI — install from its GitHub release (Apache-2.0).
+# Pulls torch/torchvision (already provided by the container), opencv-python,
+# kornia, matplotlib. Model weights download on first use via torch hub.
+geocalib @ git+https://github.com/cvg/GeoCalib.git@v1.0
