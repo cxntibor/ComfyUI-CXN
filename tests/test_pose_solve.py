@@ -10,6 +10,8 @@ from cxn.pose_solve import (
     cz_from_extent,
     basis_to_matrix,
     euler_from_matrix,
+    up_axis_world,
+    upright_penalty,
 )
 
 
@@ -89,6 +91,32 @@ def test_basis_to_matrix_is_orthonormal_rotation():
     # Columns are [side, up, forward]; up=+Y and forward=+Z as given.
     assert np.allclose(R[:, 1], [0, 1, 0], atol=1e-9)
     assert np.allclose(R[:, 2], [0, 0, 1], atol=1e-9)
+
+
+def test_up_axis_world_matches_euler_convention():
+    from cxn.render_utils import euler_pose
+
+    for pitch, yaw, roll in [(0, 0, 0), (0, 90, 0), (90, 0, 0), (12, -34, 8), (180, 0, 0)]:
+        expected = euler_pose(0, 0, 0, pitch, yaw, roll)[:3, 1]
+        assert np.allclose(up_axis_world(pitch, yaw, roll), expected, atol=1e-9)
+
+
+def test_upright_penalty_zero_when_sole_down():
+    # Upright (sole down): model up axis == world up -> no penalty.
+    assert upright_penalty(0, 0, 0, [0, 1, 0]) < 1e-9
+    assert upright_penalty(0, 45, 0, [0, 1, 0]) < 1e-9  # yaw about up doesn't tilt
+
+
+def test_upright_penalty_large_for_sole_facing_and_upside_down():
+    sole_facing = upright_penalty(90, 0, 0, [0, 1, 0])   # up axis -> +Z, dot 0
+    upside_down = upright_penalty(180, 0, 0, [0, 1, 0])  # up axis -> -Y, dot -1
+    assert abs(sole_facing - 1.0) < 1e-6
+    assert abs(upside_down - 2.0) < 1e-6
+    assert upside_down > sole_facing > 0.0
+
+
+def test_upright_penalty_zero_for_degenerate_up():
+    assert upright_penalty(90, 0, 0, [0, 0, 0]) == 0.0  # no gravity info -> no penalty
 
 
 def test_solve_pose_builds_renderer_once(monkeypatch):

@@ -194,6 +194,33 @@ class _SilhouetteRenderer:
         self.close()
 
 
+def up_axis_world(pitch, yaw, roll) -> np.ndarray:
+    """World-space direction of the model's local +Y (sole->top) axis.
+
+    Equals column 1 of R = Ry(yaw) @ Rx(pitch) @ Rz(roll) (the euler_pose
+    convention), in closed form so it is cheap and pyrender-free.
+    """
+    p, y, r = np.deg2rad([pitch, yaw, roll])
+    cp, sp = np.cos(p), np.sin(p)
+    cy, sy = np.cos(y), np.sin(y)
+    cr, sr = np.cos(r), np.sin(r)
+    return np.array([-cy * sr + sy * sp * cr, cp * cr, sy * sr + cy * sp * cr])
+
+
+def upright_penalty(pitch, yaw, roll, up_world) -> float:
+    """1 - cos(angle) between the model's up axis and world up.
+
+    0 when the shoe is sole-down (model +Y aligned with ``up_world``); 1 when
+    tilted 90 deg (sole faces sideways/camera); 2 when fully upside-down.
+    Returns 0 if ``up_world`` is degenerate (no gravity info to constrain with).
+    """
+    u = np.asarray(up_world, dtype=float)
+    n = np.linalg.norm(u)
+    if n < 1e-9:
+        return 0.0
+    return float(1.0 - np.dot(up_axis_world(pitch, yaw, roll), u / n))
+
+
 def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) -> np.ndarray:
     """Boolean foreground mask of ``scene`` in RenderFBX's setup (one-off).
 
@@ -221,6 +248,7 @@ def _resize_mask(mask, shape):
 
 
 def solve_pose(scene, target_mask, init, *, fov_deg: float = 45.0,
+               up_world=None, upright_weight: float = 1.0,
                iterations: int = 200, render_size: int = 128) -> dict:
     """Refine a 6DoF pose to maximize silhouette IoU against target_mask.
 
@@ -229,6 +257,12 @@ def solve_pose(scene, target_mask, init, *, fov_deg: float = 45.0,
     fov (``fov_deg``) and the SAME aspect ratio as the target mask, so the solved
     (cam_x, cam_y, cam_z) live in the exact camera space RenderFBX will render
     with. The longer mask side is scaled to ``render_size`` for speed.
+
+    When ``up_world`` is given (the gravity-derived world up), an upright prior
+    (weight ``upright_weight``) is added to the loss so the shoe stays sole-down:
+    silhouette IoU alone cannot tell a side view from a sole-facing or
+    upside-down one (same outline), so without this the optimizer drifts into
+    those wrong-but-similar-outline orientations.
     """
     from scipy.optimize import minimize
 
@@ -248,7 +282,10 @@ def solve_pose(scene, target_mask, init, *, fov_deg: float = 45.0,
             if cz <= 0.05:
                 return 1.0  # camera behind/through the model: worst score
             sil = renderer.render(pitch, yaw, roll, (cx, cy, cz))
-            return 1.0 - silhouette_iou(sil, target)
+            loss = 1.0 - silhouette_iou(sil, target)
+            if up_world is not None:
+                loss += upright_weight * upright_penalty(pitch, yaw, roll, up_world)
+            return loss
 
         # Per-parameter exploration steps: degrees for angles, meters for camera
         # translation. Without an explicit simplex, Nelder-Mead steps zero-valued
@@ -263,16 +300,21 @@ def solve_pose(scene, target_mask, init, *, fov_deg: float = 45.0,
                 "initial_simplex": simplex,
             },
         )
+        # Actual silhouette IoU at the solution (res.fun also includes the
+        # upright prior, so recompute the bare IoU for an honest warning).
+        sx = res.x
+        final_iou = silhouette_iou(
+            renderer.render(sx[0], sx[1], sx[2], (sx[3], sx[4], sx[5])), target
+        )
     finally:
         renderer.close()
 
-    if res.fun > 0.2:  # final IoU < 0.8: a poor fit worth surfacing
+    if final_iou < 0.6:
         import warnings
 
         warnings.warn(
             f"ShoePose optimizer converged to a low silhouette IoU "
-            f"({1.0 - float(res.fun):.3f}). Try increasing iterations or check "
-            "the mask/fov.",
+            f"({final_iou:.3f}). Try increasing iterations or check the mask/fov.",
             stacklevel=2,
         )
     return {k: float(v) for k, v in zip(_PARAM_KEYS, res.x)}

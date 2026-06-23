@@ -9,7 +9,9 @@ import trimesh
 pyrender = pytest.importorskip("pyrender")
 pytest.importorskip("scipy")
 
-from cxn.pose_solve import render_silhouette, solve_pose, silhouette_iou
+import numpy as np
+
+from cxn.pose_solve import render_silhouette, solve_pose, silhouette_iou, up_axis_world
 
 
 def _egl_ok():
@@ -69,3 +71,22 @@ def test_solver_respects_fov_and_aspect():
     iou_wrong = fit_iou(45.0)
     assert iou_correct > 0.95           # correct fov + aspect keeps the true pose
     assert iou_correct > iou_wrong + 0.02  # the wrong fov assumption is worse
+
+
+def test_upright_prior_keeps_shoe_sole_down():
+    # Regression for the sole-facing / upside-down failures: starting from a
+    # tilted pose, the gravity upright prior must pull the model back to
+    # sole-down, whereas silhouette IoU alone leaves it tilted.
+    scene = trimesh.Scene(trimesh.creation.box(extents=(0.5, 0.18, 0.28)))
+    fov, size = 50.0, 96
+    up = np.array([0.0, 1.0, 0.0])
+    target = render_silhouette(scene, 0, 25, 0, (0.0, 0.0, 2.0), fov, size, size)
+    tilted_init = dict(pitch=70.0, yaw=10.0, roll=0.0, cam_x=0.0, cam_y=0.0, cam_z=2.4)
+
+    def dot_up(weight):
+        out = solve_pose(scene, target, tilted_init, fov_deg=fov, up_world=up,
+                         upright_weight=weight, iterations=250, render_size=size)
+        return float(np.dot(up_axis_world(out["pitch"], out["yaw"], out["roll"]), up))
+
+    assert dot_up(0.0) < 0.6      # no prior: stays tilted (sole-facing)
+    assert dot_up(1.5) > 0.9      # prior: sole-down

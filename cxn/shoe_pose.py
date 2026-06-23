@@ -164,6 +164,7 @@ class ShoePose:
                 "depth": ("IMAGE", {"tooltip": "Optional METRIC depth map (meters). Its median over the mask sets the camera standoff. A 0..1 normalized depth map will give a wrong scale."}),
                 "fov_override": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 170.0, "step": 1.0}),
                 "use_gravity": ("BOOLEAN", {"default": True}),
+                "upright_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Prior keeping the shoe sole-down (aligned to gravity). Raise if the shoe renders sole-facing or upside-down; 0 disables."}),
                 "iterations": ("INT", {"default": 200, "min": 10, "max": 2000, "step": 10}),
                 "render_size": ("INT", {"default": 128, "min": 32, "max": 512, "step": 8}),
             },
@@ -176,7 +177,7 @@ class ShoePose:
 
     def estimate(self, model_3d, image, mask, left_or_right,
                  depth=None, fov_override=0.0, use_gravity=True,
-                 iterations=200, render_size=128):
+                 upright_strength=1.0, iterations=200, render_size=128):
         from .match_foot_pose import _mirror_shoe
 
         image_rgb = image_to_rgb_uint8(image)
@@ -208,6 +209,7 @@ class ShoePose:
         )
         pose = solve_pose(
             scene, mask_bool, init, fov_deg=fov_deg,
+            up_world=up_world, upright_weight=upright_strength,
             iterations=iterations, render_size=render_size,
         )
 
