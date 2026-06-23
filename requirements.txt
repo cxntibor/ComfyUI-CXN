@@ -1,6 +1,10 @@
 trimesh>=4.0
 pyrender
 pyassimp
+# PyOpenGL is left unpinned: pyrender 0.1.45 hard-pins PyOpenGL==3.1.0, which is
+# broken under numpy 2.x (textured renders crash in glGenTextures). It can't be
+# upgraded in pyrender's resolver pass, so prestartup_script.py upgrades it to
+# >=3.1.9 in a separate pass at startup. See cxn/gl_compat.py.
 PyOpenGL
 numpy
 Pillow
