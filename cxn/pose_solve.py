@@ -130,47 +130,79 @@ def euler_from_matrix(R: np.ndarray) -> Tuple[float, float, float]:
     return float(np.degrees(pitch)), float(np.degrees(yaw)), float(np.degrees(roll))
 
 
-def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) -> np.ndarray:
-    """Boolean foreground mask of ``scene`` in RenderFBX's setup.
+class _SilhouetteRenderer:
+    """Persistent pyrender offscreen renderer for silhouette fitting.
 
-    Model sits at the origin transformed by euler_pose(0,0,0, pitch,yaw,roll);
-    camera at euler_pose(*cam_xyz, 0,0,0) looking -Z with vertical fov ``fov_deg``.
-    Foreground is taken from the depth buffer (depth > 0).
+    Builds the untextured scene and the EGL/GL context ONCE; each ``render``
+    only updates the model and camera node poses via ``set_pose``. Reusing the
+    context and the already-uploaded GPU geometry, instead of rebuilding per
+    call, turns a multi-minute optimize into seconds (the per-call cost of
+    ``Mesh.from_trimesh`` re-uploading a heavy mesh dominated otherwise).
 
-    The scene is rebuilt with a plain, untextured material and rendered
-    DEPTH_ONLY: a silhouette needs only geometry, so textures/lights are
-    skipped. This both avoids a GL texture-upload that fails on some OpenGL
-    stacks and is much faster inside the optimizer's render loop.
+    A silhouette needs only geometry, so meshes use a plain material and
+    rendering is DEPTH_ONLY: textures/lights are skipped (also sidestepping a
+    GL texture upload that fails on some OpenGL stacks). Call ``close()`` when
+    done, or use as a context manager.
     """
-    # Local imports: pyrender pulls EGL/OpenGL; keep module import-light.
-    import pyrender
-    import trimesh
-    from .render_utils import euler_pose
 
-    model_pose = euler_pose(0.0, 0.0, 0.0, pitch, yaw, roll)
-    pscene = pyrender.Scene(bg_color=[0.0, 0.0, 0.0], ambient_light=[0.0, 0.0, 0.0])
-    material = pyrender.MetallicRoughnessMaterial(baseColorFactor=[1.0, 1.0, 1.0, 1.0])
+    def __init__(self, scene, fov_deg, width, height):
+        # Local imports: pyrender pulls EGL/OpenGL; keep module import-light.
+        import pyrender
+        import trimesh
+        from .render_utils import euler_pose
 
-    geometries = scene.dump() if isinstance(scene, trimesh.Scene) else [scene]
-    for geom in geometries:
-        if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
-            continue
-        try:
-            mesh = pyrender.Mesh.from_trimesh(geom, material=material, smooth=False)
-            pscene.add(mesh, pose=model_pose)
-        except Exception:
-            continue
+        self._pyrender = pyrender
+        self._euler_pose = euler_pose
+        self._flags = pyrender.constants.RenderFlags.DEPTH_ONLY
+        self._scene = pyrender.Scene(bg_color=[0.0, 0.0, 0.0], ambient_light=[0.0, 0.0, 0.0])
+        material = pyrender.MetallicRoughnessMaterial(baseColorFactor=[1.0, 1.0, 1.0, 1.0])
 
-    camera = pyrender.PerspectiveCamera(
-        yfov=np.deg2rad(fov_deg), aspectRatio=float(width) / float(height)
-    )
-    pscene.add(camera, pose=euler_pose(cam_xyz[0], cam_xyz[1], cam_xyz[2], 0.0, 0.0, 0.0))
-    renderer = pyrender.OffscreenRenderer(viewport_width=width, viewport_height=height)
-    try:
-        depth = renderer.render(pscene, flags=pyrender.constants.RenderFlags.DEPTH_ONLY)
-    finally:
-        renderer.delete()
-    return depth > 0.0
+        self._mesh_nodes = []
+        geometries = scene.dump() if isinstance(scene, trimesh.Scene) else [scene]
+        for geom in geometries:
+            if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
+                continue
+            try:
+                mesh = pyrender.Mesh.from_trimesh(geom, material=material, smooth=False)
+            except Exception:
+                continue
+            self._mesh_nodes.append(self._scene.add(mesh, pose=np.eye(4)))
+
+        camera = pyrender.PerspectiveCamera(
+            yfov=np.deg2rad(fov_deg), aspectRatio=float(width) / float(height)
+        )
+        self._cam_node = self._scene.add(camera, pose=np.eye(4))
+        self._renderer = pyrender.OffscreenRenderer(viewport_width=width, viewport_height=height)
+
+    def render(self, pitch, yaw, roll, cam_xyz) -> np.ndarray:
+        model_pose = self._euler_pose(0.0, 0.0, 0.0, pitch, yaw, roll)
+        for node in self._mesh_nodes:
+            self._scene.set_pose(node, model_pose)
+        self._scene.set_pose(
+            self._cam_node, self._euler_pose(cam_xyz[0], cam_xyz[1], cam_xyz[2], 0.0, 0.0, 0.0)
+        )
+        depth = self._renderer.render(self._scene, flags=self._flags)
+        return depth > 0.0
+
+    def close(self):
+        self._renderer.delete()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
+def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) -> np.ndarray:
+    """Boolean foreground mask of ``scene`` in RenderFBX's setup (one-off).
+
+    Model at the origin transformed by euler_pose(0,0,0, pitch,yaw,roll); camera
+    at euler_pose(*cam_xyz, 0,0,0) looking -Z with vertical fov ``fov_deg``.
+    For repeated renders (the optimizer) use ``_SilhouetteRenderer`` directly.
+    """
+    with _SilhouetteRenderer(scene, fov_deg, width, height) as r:
+        return r.render(pitch, yaw, roll, cam_xyz)
 
 
 _PARAM_KEYS = ("pitch", "yaw", "roll", "cam_x", "cam_y", "cam_z")
@@ -208,26 +240,31 @@ def solve_pose(scene, target_mask, init, *, fov_deg: float = 45.0,
     target = _resize_mask(src, (rh, rw))
     x0 = np.array([float(init[k]) for k in _PARAM_KEYS], dtype=float)
 
-    def objective(x):
-        pitch, yaw, roll, cx, cy, cz = x
-        if cz <= 0.05:
-            return 1.0  # camera behind/through the model: worst score
-        sil = render_silhouette(scene, pitch, yaw, roll, (cx, cy, cz), fov_deg, rw, rh)
-        return 1.0 - silhouette_iou(sil, target)
+    # Build the renderer ONCE and reuse it across every objective evaluation.
+    renderer = _SilhouetteRenderer(scene, fov_deg, rw, rh)
+    try:
+        def objective(x):
+            pitch, yaw, roll, cx, cy, cz = x
+            if cz <= 0.05:
+                return 1.0  # camera behind/through the model: worst score
+            sil = renderer.render(pitch, yaw, roll, (cx, cy, cz))
+            return 1.0 - silhouette_iou(sil, target)
 
-    # Per-parameter exploration steps: degrees for angles, meters for camera
-    # translation. Without an explicit simplex, Nelder-Mead steps zero-valued
-    # params by only 2.5e-4, so roll/cam_x/cam_y (often starting at 0) never move.
-    steps = np.array([10.0, 10.0, 10.0, 0.05, 0.05, 0.1])
-    simplex = np.vstack([x0] + [x0 + np.eye(6)[i] * steps[i] for i in range(6)])
+        # Per-parameter exploration steps: degrees for angles, meters for camera
+        # translation. Without an explicit simplex, Nelder-Mead steps zero-valued
+        # params by only 2.5e-4, so roll/cam_x/cam_y (often starting at 0) never move.
+        steps = np.array([10.0, 10.0, 10.0, 0.05, 0.05, 0.1])
+        simplex = np.vstack([x0] + [x0 + np.eye(6)[i] * steps[i] for i in range(6)])
 
-    res = minimize(
-        objective, x0, method="Nelder-Mead",
-        options={
-            "maxiter": int(iterations), "xatol": 1e-3, "fatol": 1e-4,
-            "initial_simplex": simplex,
-        },
-    )
+        res = minimize(
+            objective, x0, method="Nelder-Mead",
+            options={
+                "maxiter": int(iterations), "xatol": 1e-3, "fatol": 1e-4,
+                "initial_simplex": simplex,
+            },
+        )
+    finally:
+        renderer.close()
 
     if res.fun > 0.2:  # final IoU < 0.8: a poor fit worth surfacing
         import warnings

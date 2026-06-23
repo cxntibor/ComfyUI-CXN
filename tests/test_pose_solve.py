@@ -91,6 +91,32 @@ def test_basis_to_matrix_is_orthonormal_rotation():
     assert np.allclose(R[:, 2], [0, 0, 1], atol=1e-9)
 
 
+def test_solve_pose_builds_renderer_once(monkeypatch):
+    # Performance regression guard: the optimizer must reuse one persistent
+    # renderer across all evaluations, not rebuild the scene/GL context per eval.
+    import cxn.pose_solve as ps
+
+    target = np.zeros((40, 40), dtype=bool)
+    target[10:30, 10:30] = True
+    count = {"n": 0}
+
+    class FakeRenderer:
+        def __init__(self, scene, fov_deg, width, height):
+            count["n"] += 1
+
+        def render(self, pitch, yaw, roll, cam_xyz):
+            return target.copy()  # constant -> objective is flat, solver stops fast
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ps, "_SilhouetteRenderer", FakeRenderer)
+    init = dict(pitch=0.0, yaw=0.0, roll=0.0, cam_x=0.0, cam_y=0.0, cam_z=2.0)
+    out = ps.solve_pose(object(), target, init, fov_deg=50.0, iterations=20, render_size=40)
+    assert count["n"] == 1
+    assert set(out) == {"pitch", "yaw", "roll", "cam_x", "cam_y", "cam_z"}
+
+
 def test_euler_from_matrix_round_trips_with_euler_pose():
     from cxn.render_utils import euler_pose
 
