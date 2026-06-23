@@ -32,6 +32,17 @@ def _to_numpy(x):
     return np.asarray(x)
 
 
+def _resize_to(arr2d, shape) -> np.ndarray:
+    """Nearest-neighbor resize of a 2D array to (h, w), pure numpy."""
+    h, w = shape
+    src_h, src_w = arr2d.shape
+    if (src_h, src_w) == (h, w):
+        return arr2d
+    ys = np.linspace(0, src_h - 1, h).round().astype(int)
+    xs = np.linspace(0, src_w - 1, w).round().astype(int)
+    return arr2d[np.ix_(ys, xs)]
+
+
 def image_to_rgb_uint8(image) -> np.ndarray:
     """ComfyUI IMAGE (B,H,W,3) float 0..1 -> HxWx3 uint8 (batch index 0)."""
     arr = _to_numpy(image)
@@ -53,7 +64,7 @@ def mask_to_bool(mask) -> np.ndarray:
     return arr > 0.5
 
 
-def _vfov_deg_from_result(result, image_h) -> float:
+def _vfov_deg_from_result(result) -> float:
     cam = result["camera"]
     vfov = cam.vfov() if callable(getattr(cam, "vfov", None)) else cam.vfov
     vfov = _to_numpy(vfov).reshape(-1)[0]
@@ -79,19 +90,17 @@ def calibrate(image_rgb, use_gravity: bool = True, fov_override: float = 0.0) ->
         import torch
         from geocalib import GeoCalib
     except Exception as exc:
-        if fov_override > 0.0 and not use_gravity:
-            return float(fov_override), up_world
         raise RuntimeError(
             "ShoePose needs GeoCalib for camera calibration. Install the "
             "'geocalib' package (in requirements.txt); weights download on "
-            f"first use. Original error: {exc}"
-        )
+            "first use."
+        ) from exc
 
     model = GeoCalib()
     img_t = torch.from_numpy(image_rgb.astype(np.float32) / 255.0).permute(2, 0, 1)
     result = model.calibrate(img_t)
 
-    fov = float(fov_override) if fov_override > 0.0 else _vfov_deg_from_result(result, image_rgb.shape[0])
+    fov = float(fov_override) if fov_override > 0.0 else _vfov_deg_from_result(result)
     if use_gravity:
         up_world = gravity_to_render_up(_gravity_vec_from_result(result))
     return fov, up_world
@@ -129,7 +138,7 @@ def _initial_pose(mask_bool, up_world, fov_deg, image_wh, model_extent_m, depth_
     # Orientation seed from gravity + mask major axis.
     ang = mask_principal_axis_angle(mask_bool)
     forward = np.array([np.cos(ang), -np.sin(ang), 0.0])  # in-plane, image y-down
-    R = basis_to_matrix(np.cross(up_world, forward), up_world, forward)
+    R = basis_to_matrix(up_world, forward)
     pitch, yaw, roll = euler_from_matrix(R)
 
     return dict(
@@ -152,7 +161,7 @@ class ShoePose:
                 ),
             },
             "optional": {
-                "depth": ("IMAGE",),
+                "depth": ("IMAGE", {"tooltip": "Optional METRIC depth map (meters). Its median over the mask sets the camera standoff. A 0..1 normalized depth map will give a wrong scale."}),
                 "fov_override": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 170.0, "step": 1.0}),
                 "use_gravity": ("BOOLEAN", {"default": True}),
                 "iterations": ("INT", {"default": 200, "min": 10, "max": 2000, "step": 10}),
@@ -187,7 +196,9 @@ class ShoePose:
                 depth_np = depth_np[0]
             if depth_np.ndim == 3:
                 depth_np = depth_np[..., 0]
-            vals = depth_np[mask_bool] if depth_np.shape == mask_bool.shape else depth_np
+            if depth_np.shape != mask_bool.shape:
+                depth_np = _resize_to(depth_np, mask_bool.shape)
+            vals = depth_np[mask_bool]
             vals = vals[vals > 0]
             if vals.size:
                 depth_cz = float(np.median(vals))
@@ -195,7 +206,10 @@ class ShoePose:
         init = _initial_pose(
             mask_bool, up_world, fov_deg, (w, h), _model_extent_m(scene), depth_cz=depth_cz
         )
-        pose = solve_pose(scene, mask_bool, init, iterations=iterations, render_size=render_size)
+        pose = solve_pose(
+            scene, mask_bool, init, fov_deg=fov_deg,
+            iterations=iterations, render_size=render_size,
+        )
 
         out_model = Model3D(
             scene=scene,

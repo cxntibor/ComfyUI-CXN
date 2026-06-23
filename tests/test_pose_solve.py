@@ -83,9 +83,12 @@ def test_cz_from_extent_is_decreasing_in_target():
 
 
 def test_basis_to_matrix_is_orthonormal_rotation():
-    R = basis_to_matrix([1, 0, 0], [0, 1, 0], [0, 0, 1])
+    R = basis_to_matrix([0, 1, 0], [0, 0, 1])  # up=+Y, forward=+Z
     assert np.allclose(R @ R.T, np.eye(3), atol=1e-9)
     assert np.isclose(np.linalg.det(R), 1.0, atol=1e-9)
+    # Columns are [side, up, forward]; up=+Y and forward=+Z as given.
+    assert np.allclose(R[:, 1], [0, 1, 0], atol=1e-9)
+    assert np.allclose(R[:, 2], [0, 0, 1], atol=1e-9)
 
 
 def test_euler_from_matrix_round_trips_with_euler_pose():

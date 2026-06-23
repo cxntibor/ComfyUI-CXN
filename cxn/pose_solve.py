@@ -96,10 +96,12 @@ def cz_from_extent(target_extent_px: float, model_extent_m: float, focal_px: flo
     return float(focal_px) * float(model_extent_m) / target
 
 
-def basis_to_matrix(side, up, forward) -> np.ndarray:
+def basis_to_matrix(up, forward) -> np.ndarray:
     """Proper rotation with columns [side, up, forward], re-orthonormalized.
 
-    Maps canonical shoe axes (X=lateral, Y=up, Z=toe) to world axes.
+    ``side`` is derived as cross(up, forward); ``up`` is then re-derived as
+    cross(forward, side) to guarantee orthonormality. Maps canonical shoe axes
+    (X=lateral, Y=up, Z=toe) to world axes.
     """
     f = np.asarray(forward, dtype=float)
     f = f / max(np.linalg.norm(f), 1e-9)
@@ -156,42 +158,66 @@ def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) 
 _PARAM_KEYS = ("pitch", "yaw", "roll", "cam_x", "cam_y", "cam_z")
 
 
-def _resize_mask(mask, size):
-    """Nearest-neighbor resize of a mask to (size, size), pure numpy."""
+def _resize_mask(mask, shape):
+    """Nearest-neighbor resize of a mask to (h, w), pure numpy."""
     m = _as_bool(mask)
-    if m.shape == (size, size):
+    h, w = shape
+    if m.shape == (h, w):
         return m
-    h, w = m.shape
-    ys = (np.linspace(0, h - 1, size)).round().astype(int)
-    xs = (np.linspace(0, w - 1, size)).round().astype(int)
+    src_h, src_w = m.shape
+    ys = (np.linspace(0, src_h - 1, h)).round().astype(int)
+    xs = (np.linspace(0, src_w - 1, w)).round().astype(int)
     return m[np.ix_(ys, xs)]
 
 
-def solve_pose(scene, target_mask, init, *, iterations: int = 200, render_size: int = 128) -> dict:
+def solve_pose(scene, target_mask, init, *, fov_deg: float = 45.0,
+               iterations: int = 200, render_size: int = 128) -> dict:
     """Refine a 6DoF pose to maximize silhouette IoU against target_mask.
 
     Gradient-free (Nelder-Mead) optimization over
-    (pitch, yaw, roll, cam_x, cam_y, cam_z) rendered at ``render_size``. The
-    vertical fov is fixed at 45 deg during the fit because the silhouette is
-    scale-ambiguous w.r.t. fov vs cam_z; cz absorbs scale.
+    (pitch, yaw, roll, cam_x, cam_y, cam_z). The fit renders at the SAME vertical
+    fov (``fov_deg``) and the SAME aspect ratio as the target mask, so the solved
+    (cam_x, cam_y, cam_z) live in the exact camera space RenderFBX will render
+    with. The longer mask side is scaled to ``render_size`` for speed.
     """
     from scipy.optimize import minimize
 
-    fov_fit = 45.0
-    target = _resize_mask(target_mask, render_size)
+    src = _as_bool(target_mask)
+    src_h, src_w = src.shape
+    scale = render_size / float(max(src_h, src_w))
+    rh = max(1, int(round(src_h * scale)))
+    rw = max(1, int(round(src_w * scale)))
+    target = _resize_mask(src, (rh, rw))
     x0 = np.array([float(init[k]) for k in _PARAM_KEYS], dtype=float)
 
     def objective(x):
         pitch, yaw, roll, cx, cy, cz = x
         if cz <= 0.05:
             return 1.0  # camera behind/through the model: worst score
-        sil = render_silhouette(
-            scene, pitch, yaw, roll, (cx, cy, cz), fov_fit, render_size, render_size
-        )
+        sil = render_silhouette(scene, pitch, yaw, roll, (cx, cy, cz), fov_deg, rw, rh)
         return 1.0 - silhouette_iou(sil, target)
+
+    # Per-parameter exploration steps: degrees for angles, meters for camera
+    # translation. Without an explicit simplex, Nelder-Mead steps zero-valued
+    # params by only 2.5e-4, so roll/cam_x/cam_y (often starting at 0) never move.
+    steps = np.array([10.0, 10.0, 10.0, 0.05, 0.05, 0.1])
+    simplex = np.vstack([x0] + [x0 + np.eye(6)[i] * steps[i] for i in range(6)])
 
     res = minimize(
         objective, x0, method="Nelder-Mead",
-        options={"maxiter": int(iterations), "xatol": 1e-3, "fatol": 1e-4},
+        options={
+            "maxiter": int(iterations), "xatol": 1e-3, "fatol": 1e-4,
+            "initial_simplex": simplex,
+        },
     )
+
+    if res.fun > 0.2:  # final IoU < 0.8: a poor fit worth surfacing
+        import warnings
+
+        warnings.warn(
+            f"ShoePose optimizer converged to a low silhouette IoU "
+            f"({1.0 - float(res.fun):.3f}). Try increasing iterations or check "
+            "the mask/fov.",
+            stacklevel=2,
+        )
     return {k: float(v) for k, v in zip(_PARAM_KEYS, res.x)}
