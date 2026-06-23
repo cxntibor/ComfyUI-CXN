@@ -1,0 +1,128 @@
+"""Pose-estimation math for the ShoePose node.
+
+Pure-numpy primitives plus a pyrender silhouette helper and a silhouette-IoU
+optimizer. The pure primitives are ComfyUI- and torch-free so they are
+unit-testable in isolation; pyrender/scipy/cv2 are imported lazily inside the
+functions that need them.
+"""
+
+from typing import Tuple
+
+import numpy as np
+
+
+def gravity_to_render_up(gravity_cam) -> np.ndarray:
+    """Map a GeoCalib gravity vector to a pyrender-frame UP unit vector.
+
+    GeoCalib reports gravity in a camera frame (x-right, y-down, z-forward) and
+    the vector points DOWN. pyrender uses y-up, z-back, so flip y and z, then
+    negate to get UP. Falls back to +Y if the input is degenerate.
+    """
+    g = np.asarray(gravity_cam, dtype=float).reshape(3)
+    g_render = np.array([g[0], -g[1], -g[2]])
+    up = -g_render
+    n = np.linalg.norm(up)
+    if n < 1e-9:
+        return np.array([0.0, 1.0, 0.0])
+    return up / n
+
+
+def _as_bool(mask) -> np.ndarray:
+    m = np.asarray(mask)
+    if m.dtype == bool:
+        return m
+    return m > 0.5
+
+
+def mask_centroid(mask) -> Tuple[float, float]:
+    """(cx, cy) pixel centroid of a boolean/0..1 mask. Raises if empty."""
+    m = _as_bool(mask)
+    ys, xs = np.nonzero(m)
+    if xs.size == 0:
+        raise ValueError("mask_centroid: mask has no foreground pixels.")
+    return float(xs.mean()), float(ys.mean())
+
+
+def _principal_components(mask):
+    m = _as_bool(mask)
+    ys, xs = np.nonzero(m)
+    if xs.size < 2:
+        raise ValueError("mask has too few foreground pixels for axis estimation.")
+    pts = np.stack([xs.astype(float), ys.astype(float)], axis=1)
+    pts = pts - pts.mean(axis=0)
+    cov = np.cov(pts.T)
+    _evals, evecs = np.linalg.eigh(cov)  # ascending eigenvalue order
+    major = evecs[:, -1]
+    return pts, major
+
+
+def mask_principal_axis_angle(mask) -> float:
+    """Angle (radians) of the mask's major axis, from +x toward +y, in (-pi/2, pi/2]."""
+    _pts, major = _principal_components(mask)
+    ang = float(np.arctan2(major[1], major[0]))
+    # Fold to (-pi/2, pi/2]: the axis is undirected.
+    if ang <= -np.pi / 2:
+        ang += np.pi
+    elif ang > np.pi / 2:
+        ang -= np.pi
+    return ang
+
+
+def mask_extent(mask) -> float:
+    """Max pixel span of the mask projected onto its principal axis."""
+    pts, major = _principal_components(mask)
+    proj = pts @ major
+    return float(proj.max() - proj.min())
+
+
+def silhouette_iou(a, b) -> float:
+    """Intersection-over-union of two boolean masks of equal shape."""
+    ab = _as_bool(a)
+    bb = _as_bool(b)
+    inter = np.logical_and(ab, bb).sum()
+    union = np.logical_or(ab, bb).sum()
+    if union == 0:
+        return 0.0
+    return float(inter) / float(union)
+
+
+def cz_from_extent(target_extent_px: float, model_extent_m: float, focal_px: float) -> float:
+    """Pinhole standoff so a model of metric extent projects to target_extent_px.
+
+    pixels = focal * size / distance  ->  distance = focal * size / pixels.
+    Monotonically decreasing in target_extent_px (bigger apparent => closer).
+    """
+    target = max(float(target_extent_px), 1e-6)
+    return float(focal_px) * float(model_extent_m) / target
+
+
+def basis_to_matrix(side, up, forward) -> np.ndarray:
+    """Proper rotation with columns [side, up, forward], re-orthonormalized.
+
+    Maps canonical shoe axes (X=lateral, Y=up, Z=toe) to world axes.
+    """
+    f = np.asarray(forward, dtype=float)
+    f = f / max(np.linalg.norm(f), 1e-9)
+    u = np.asarray(up, dtype=float)
+    s = np.cross(u, f)
+    s = s / max(np.linalg.norm(s), 1e-9)
+    u = np.cross(f, s)
+    u = u / max(np.linalg.norm(u), 1e-9)
+    return np.column_stack([s, u, f])
+
+
+def euler_from_matrix(R: np.ndarray) -> Tuple[float, float, float]:
+    """(pitch, yaw, roll) degrees for R = Ry(yaw) @ Rx(pitch) @ Rz(roll).
+
+    Same convention as render_utils.euler_pose / match_foot_pose.
+    """
+    sp = float(np.clip(-R[1, 2], -1.0, 1.0))
+    pitch = np.arcsin(sp)
+    cp = np.cos(pitch)
+    if abs(cp) > 1e-6:
+        yaw = np.arctan2(R[0, 2], R[2, 2])
+        roll = np.arctan2(R[1, 0], R[1, 1])
+    else:
+        yaw = np.arctan2(-R[2, 0], R[0, 0])
+        roll = 0.0
+    return float(np.degrees(pitch)), float(np.degrees(yaw)), float(np.degrees(roll))
