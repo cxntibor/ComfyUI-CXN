@@ -1,10 +1,13 @@
 trimesh>=4.0
 pyrender
 pyassimp
-# PyOpenGL is left unpinned: pyrender 0.1.45 hard-pins PyOpenGL==3.1.0, which is
-# broken under numpy 2.x (textured renders crash in glGenTextures). It can't be
-# upgraded in pyrender's resolver pass, so prestartup_script.py upgrades it to
-# >=3.1.9 in a separate pass at startup. See cxn/gl_compat.py.
+# PyOpenGL is left unpinned so pyrender 0.1.45 (which hard-pins PyOpenGL==3.1.0)
+# installs cleanly. ShoePose works on 3.1.0 (its silhouette render uses no
+# textures). NOTE: textured RenderFBX renders need PyOpenGL>=3.1.9 (3.1.0 is
+# broken under numpy 2.x: glGenTextures raises a ctypes error). Because pyrender
+# pins 3.1.0, upgrade it in a SEPARATE, clean build-time step in your Dockerfile,
+# AFTER custom-node requirements install:
+#     RUN uv pip install --reinstall "PyOpenGL>=3.1.9"
 PyOpenGL
 numpy
 Pillow
