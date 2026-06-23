@@ -151,3 +151,47 @@ def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) 
     finally:
         renderer.delete()
     return depth > 0.0
+
+
+_PARAM_KEYS = ("pitch", "yaw", "roll", "cam_x", "cam_y", "cam_z")
+
+
+def _resize_mask(mask, size):
+    """Nearest-neighbor resize of a mask to (size, size), pure numpy."""
+    m = _as_bool(mask)
+    if m.shape == (size, size):
+        return m
+    h, w = m.shape
+    ys = (np.linspace(0, h - 1, size)).round().astype(int)
+    xs = (np.linspace(0, w - 1, size)).round().astype(int)
+    return m[np.ix_(ys, xs)]
+
+
+def solve_pose(scene, target_mask, init, *, iterations: int = 200, render_size: int = 128) -> dict:
+    """Refine a 6DoF pose to maximize silhouette IoU against target_mask.
+
+    Gradient-free (Nelder-Mead) optimization over
+    (pitch, yaw, roll, cam_x, cam_y, cam_z) rendered at ``render_size``. The
+    vertical fov is fixed at 45 deg during the fit because the silhouette is
+    scale-ambiguous w.r.t. fov vs cam_z; cz absorbs scale.
+    """
+    from scipy.optimize import minimize
+
+    fov_fit = 45.0
+    target = _resize_mask(target_mask, render_size)
+    x0 = np.array([float(init[k]) for k in _PARAM_KEYS], dtype=float)
+
+    def objective(x):
+        pitch, yaw, roll, cx, cy, cz = x
+        if cz <= 0.05:
+            return 1.0  # camera behind/through the model: worst score
+        sil = render_silhouette(
+            scene, pitch, yaw, roll, (cx, cy, cz), fov_fit, render_size, render_size
+        )
+        return 1.0 - silhouette_iou(sil, target)
+
+    res = minimize(
+        objective, x0, method="Nelder-Mead",
+        options={"maxiter": int(iterations), "xatol": 1e-3, "fatol": 1e-4},
+    )
+    return {k: float(v) for k, v in zip(_PARAM_KEYS, res.x)}

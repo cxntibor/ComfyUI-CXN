@@ -13,6 +13,8 @@ dependencies = [
     "Pillow",
     "opencv-python",
     "scikit-image",
+    "scipy",
+    "geocalib",
 ]
 
 [project.urls]

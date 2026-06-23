@@ -6,3 +6,5 @@ numpy
 Pillow
 opencv-python
 scikit-image
+scipy
+geocalib
