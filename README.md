@@ -122,6 +122,39 @@ Common wiring mistakes:
 - Leaving the camera at the default `z=3` → shoe appears small and at the wrong projected position.
 - Leaving FOV at the default 45° → shoe scale won't match the photo's perspective.
 
+### Shoe Pose
+
+Estimates the 6DoF pose of a shoe **directly from a photo + its mask**, so you can
+**replace** the photographed shoe with your loaded 3D model. Unlike Match Foot
+Pose it needs no SAM3D skeleton — and it works when the photographed shoe is a
+*different* shoe than the model, because it aligns on **silhouette shape**, not
+texture.
+
+How it works: [GeoCalib](https://github.com/cvg/GeoCalib) estimates the camera's
+vertical FOV and gravity direction from the image, then the loaded mesh's pose is
+optimized so its rendered silhouette best matches the shoe **mask** (render-and-
+compare, maximizing IoU). The six solved values are emitted directly in `Render
+FBX`'s space. GeoCalib weights download automatically on first use.
+
+Inputs:
+
+| Param         | Type     | Default | Notes |
+| ------------- | -------- | ------- | ----- |
+| model_3d      | MODEL_3D | —       | Replacement shoe in canonical orientation (+X = lateral, +Y = up, +Z = toe). |
+| image         | IMAGE    | —       | The source photo. |
+| mask          | MASK     | —       | Mask of the shoe in the photo (one shoe per call). |
+| left_or_right | BOOLEAN  | right   | Mirrors the model for the left foot (reuses Match Foot Pose's mirror). |
+| depth         | IMAGE    | (none)  | Optional metric depth map; when present its median over the mask sets the camera standoff (scale). |
+| fov_override  | FLOAT    | 0.0     | >0 skips GeoCalib's FOV and forces this vertical FOV (degrees). |
+| use_gravity   | BOOLEAN  | True    | Use GeoCalib's gravity to fix "up" (sole-down) and reduce ambiguity. |
+| iterations    | INT      | 200     | Optimizer budget. |
+| render_size   | INT      | 128     | Silhouette resolution during the fit (speed/quality knob). |
+
+Outputs are **identical to Match Foot Pose** — `(model_3d, cam_x, cam_y, cam_z,
+pitch, yaw, roll, fov)` — so wire them into `Render FBX` exactly the same way
+(`cam_*` → camera `x/y/z`; `pitch/yaw/roll` → `model_pitch/model_yaw/model_roll`;
+`fov` → `fov`; leave Render FBX's camera angles and `model_x/y/z` at zero).
+
 ## Install
 
 ```bash
