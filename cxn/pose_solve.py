@@ -126,3 +126,28 @@ def euler_from_matrix(R: np.ndarray) -> Tuple[float, float, float]:
         yaw = np.arctan2(-R[2, 0], R[0, 0])
         roll = 0.0
     return float(np.degrees(pitch)), float(np.degrees(yaw)), float(np.degrees(roll))
+
+
+def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) -> np.ndarray:
+    """Boolean foreground mask of ``scene`` in RenderFBX's setup.
+
+    Model sits at the origin transformed by euler_pose(0,0,0, pitch,yaw,roll);
+    camera at euler_pose(*cam_xyz, 0,0,0) looking -Z with vertical fov ``fov_deg``.
+    Foreground is taken from the depth buffer (depth > 0).
+    """
+    # Local imports: pyrender pulls EGL/OpenGL; keep module import-light.
+    import pyrender
+    from .render_utils import euler_pose, trimesh_to_pyrender
+
+    model_pose = euler_pose(0.0, 0.0, 0.0, pitch, yaw, roll)
+    pscene = trimesh_to_pyrender(scene, model_pose=model_pose)
+    camera = pyrender.PerspectiveCamera(
+        yfov=np.deg2rad(fov_deg), aspectRatio=float(width) / float(height)
+    )
+    pscene.add(camera, pose=euler_pose(cam_xyz[0], cam_xyz[1], cam_xyz[2], 0.0, 0.0, 0.0))
+    renderer = pyrender.OffscreenRenderer(viewport_width=width, viewport_height=height)
+    try:
+        _color, depth = renderer.render(pscene)
+    finally:
+        renderer.delete()
+    return depth > 0.0
