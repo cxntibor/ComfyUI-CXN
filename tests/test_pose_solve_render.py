@@ -40,3 +40,16 @@ def test_render_silhouette_further_camera_is_smaller():
     near = render_silhouette(scene, 0, 0, 0, (0, 0, 1.5), 45.0, 128, 128).sum()
     far = render_silhouette(scene, 0, 0, 0, (0, 0, 4.0), 45.0, 128, 128).sum()
     assert far < near
+
+
+def test_render_silhouette_ignores_textures():
+    # Regression: a GLB-style mesh carrying a baseColor texture must not trigger
+    # a GL texture upload during silhouette rendering (silhouette = geometry only).
+    from PIL import Image
+
+    mesh = trimesh.creation.box(extents=(0.4, 0.2, 0.3))
+    uv = np.zeros((len(mesh.vertices), 2), dtype=float)
+    mesh.visual = trimesh.visual.TextureVisuals(uv=uv, image=Image.new("RGB", (8, 8), (200, 40, 40)))
+    sil = render_silhouette(trimesh.Scene(mesh), 0, 0, 0, (0, 0, 2.0), 45.0, 96, 96)
+    assert sil.dtype == bool
+    assert 0.01 < sil.mean() < 0.9

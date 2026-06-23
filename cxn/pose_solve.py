@@ -136,20 +136,38 @@ def render_silhouette(scene, pitch, yaw, roll, cam_xyz, fov_deg, width, height) 
     Model sits at the origin transformed by euler_pose(0,0,0, pitch,yaw,roll);
     camera at euler_pose(*cam_xyz, 0,0,0) looking -Z with vertical fov ``fov_deg``.
     Foreground is taken from the depth buffer (depth > 0).
+
+    The scene is rebuilt with a plain, untextured material and rendered
+    DEPTH_ONLY: a silhouette needs only geometry, so textures/lights are
+    skipped. This both avoids a GL texture-upload that fails on some OpenGL
+    stacks and is much faster inside the optimizer's render loop.
     """
     # Local imports: pyrender pulls EGL/OpenGL; keep module import-light.
     import pyrender
-    from .render_utils import euler_pose, trimesh_to_pyrender
+    import trimesh
+    from .render_utils import euler_pose
 
     model_pose = euler_pose(0.0, 0.0, 0.0, pitch, yaw, roll)
-    pscene = trimesh_to_pyrender(scene, model_pose=model_pose)
+    pscene = pyrender.Scene(bg_color=[0.0, 0.0, 0.0], ambient_light=[0.0, 0.0, 0.0])
+    material = pyrender.MetallicRoughnessMaterial(baseColorFactor=[1.0, 1.0, 1.0, 1.0])
+
+    geometries = scene.dump() if isinstance(scene, trimesh.Scene) else [scene]
+    for geom in geometries:
+        if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
+            continue
+        try:
+            mesh = pyrender.Mesh.from_trimesh(geom, material=material, smooth=False)
+            pscene.add(mesh, pose=model_pose)
+        except Exception:
+            continue
+
     camera = pyrender.PerspectiveCamera(
         yfov=np.deg2rad(fov_deg), aspectRatio=float(width) / float(height)
     )
     pscene.add(camera, pose=euler_pose(cam_xyz[0], cam_xyz[1], cam_xyz[2], 0.0, 0.0, 0.0))
     renderer = pyrender.OffscreenRenderer(viewport_width=width, viewport_height=height)
     try:
-        _color, depth = renderer.render(pscene)
+        depth = renderer.render(pscene, flags=pyrender.constants.RenderFlags.DEPTH_ONLY)
     finally:
         renderer.delete()
     return depth > 0.0
