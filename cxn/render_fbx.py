@@ -2,6 +2,16 @@ import os
 
 os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
 
+# pyrender pins PyOpenGL==3.1.0, whose EGL extension querier compares a bytes
+# specifier against str prefixes and raises TypeError at import under EGL.
+from OpenGL.raw.EGL import _types as _egl_types
+
+_q = _egl_types._EGLQuerier
+if isinstance(_q.prefix, str):
+    _q.prefix = _q.prefix.encode()
+if isinstance(_q.version_prefix, str):
+    _q.version_prefix = _q.version_prefix.encode()
+
 import numpy as np
 import torch
 import pyrender
